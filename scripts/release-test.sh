@@ -7,6 +7,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 mkdir "$TMP/bin" "$TMP/repo"
+TAG="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 git init -q "$TMP/repo"
 mkdir "$TMP/repo/scripts" "$TMP/repo/web"
 cp scripts/release.sh "$TMP/repo/scripts/"
@@ -17,17 +18,21 @@ git_t add -A
 git_t commit -qm init
 
 # FAKE_DRAFT: "" — релиза нет, true — черновик, false — выпущен, error — сбой gh. FAKE_CI — итог прогона.
+# `release list` отдаёт JSON с соседними релизами (выпущенным и черновиком с
+# похожим тегом) и применяет к нему настоящий фильтр из -q, так что ошибка в
+# фильтре видна. Тег проверяемого релиза — FAKE_TAG.
 cat >"$TMP/bin/gh" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
   "release list")
     # Предупреждение в stderr при удачном ответе не должно мешать.
     echo "warning: a new release of gh is available" >&2
-    case "$FAKE_DRAFT" in
-      "") ;;
-      error) echo "HTTP 401: Bad credentials" >&2; exit 1 ;;
-      *) echo "$FAKE_DRAFT" ;;
-    esac ;;
+    [ "$FAKE_DRAFT" = error ] && { echo "HTTP 401: Bad credentials" >&2; exit 1; }
+    while [ $# -gt 0 ] && [ "$1" != -q ]; do shift; done
+    [ $# -ge 2 ] || { echo "release list без -q" >&2; exit 98; }
+    list='{"tagName":"v0.0.1","isDraft":false},{"tagName":"'"$FAKE_TAG"'-rc","isDraft":true}'
+    [ -n "$FAKE_DRAFT" ] && list="$list"',{"tagName":"'"$FAKE_TAG"'","isDraft":'"$FAKE_DRAFT"'}'
+    echo "[$list]" | jq -r "$2" ;;
   "run list") echo "$FAKE_CI" ;;
   *) echo "неожиданный вызов gh $*" >&2; exit 99 ;;
 esac
@@ -39,7 +44,7 @@ chmod +x "$TMP/bin/gh" "$TMP/bin/npm"
 # expect <описание> <текст в выводе> <черновик> <CI>
 expect() {
   local out
-  if out=$(FAKE_DRAFT=$3 FAKE_CI=$4 PATH="$TMP/bin:$PATH" bash "$TMP/repo/scripts/release.sh" --publish 2>&1); then
+  if out=$(FAKE_TAG=$TAG FAKE_DRAFT=$3 FAKE_CI=$4 PATH="$TMP/bin:$PATH" bash "$TMP/repo/scripts/release.sh" --publish 2>&1); then
     echo "release-test: $1 — скрипт не остановился"; exit 1
   fi
   case "$out" in
